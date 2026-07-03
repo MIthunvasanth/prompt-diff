@@ -1,0 +1,21 @@
+{
+  "cases": [
+    {
+      "id": "profile",
+      "input": "profile",
+      "latency_ms": 0.02,
+      "noise_floor": null,
+      "outputs": [
+        "{\"bio\": \"Ada Lovelace wrote the first published computer algorithm and is widely regarded as the first programmer.\", \"plan\": \"pro\", \"user\": {\"address\": {\"city\": \"Berlin\", \"zip\": \"10115\"}, \"email\": \"ada@example.com\", \"name\": \"Ada Lovelace\"}}",
+        "{\"bio\": \"Ada Lovelace wrote the first published computer algorithm and is widely regarded as the first programmer.\", \"plan\": \"pro\", \"user\": {\"address\": {\"city\": \"Berlin\", \"zip\": \"10115\"}, \"email\": \"ada@example.com\", \"name\": \"Ada Lovelace\"}}",
+        "{\"bio\": \"Ada Lovelace wrote the first published computer algorithm and is widely regarded as the first programmer.\", \"plan\": \"pro\", \"user\": {\"address\": {\"city\": \"Berlin\", \"zip\": \"10115\"}, \"email\": \"ada@example.com\", \"name\": \"Ada Lovelace\"}}"
+      ],
+      "similarity": null,
+      "status": "ok"
+    }
+  ],
+  "created_at": "2026-07-03T16:31:05.903795+00:00",
+  "function_source_hash": "56d797f695ddeb239cecae214ca1cf08b1ec165cc35e9d6795eefb9ec9db8157",
+  "schema_version": 2,
+  "suite": "jsonapi"
+}

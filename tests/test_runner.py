@@ -43,10 +43,26 @@ def test_run_suite_ok(tmp_path):
     snap = run_suite(get_registry()["upper"])
     assert snap.suite == "upper"
     assert len(snap.cases) == 1
-    assert snap.cases[0].output == "HI"
+    assert snap.cases[0].outputs == ["HI"]
     assert snap.cases[0].status == "ok"
     assert snap.cases[0].latency_ms >= 0
     assert len(snap.function_source_hash) == 64
+
+
+def test_run_suite_multi_sample(tmp_path):
+    p = tmp_path / "c.jsonl"
+    _write_jsonl(p, ['{"id": "1", "input": "x"}'])
+
+    counter = {"n": 0}
+
+    @case(inputs=str(p))
+    def noisy(input):
+        counter["n"] += 1
+        return f"out-{counter['n']}"
+
+    snap = run_suite(get_registry()["noisy"], samples=3)
+    assert snap.cases[0].outputs == ["out-1", "out-2", "out-3"]
+    assert counter["n"] == 3
 
 
 def test_run_suite_target_error_does_not_crash(tmp_path):
@@ -61,8 +77,26 @@ def test_run_suite_target_error_does_not_crash(tmp_path):
 
     snap = run_suite(get_registry()["flaky"])
     assert snap.cases[0].status == "error"
-    assert "kaboom" in snap.cases[0].output
+    assert "kaboom" in snap.cases[0].outputs[0]
     assert snap.cases[1].status == "ok"
+
+
+def test_run_suite_error_mid_sampling(tmp_path):
+    p = tmp_path / "c.jsonl"
+    _write_jsonl(p, ['{"id": "1", "input": "x"}'])
+
+    counter = {"n": 0}
+
+    @case(inputs=str(p))
+    def flaky(input):
+        counter["n"] += 1
+        if counter["n"] == 2:
+            raise RuntimeError("second call dies")
+        return "ok"
+
+    snap = run_suite(get_registry()["flaky"], samples=3)
+    assert snap.cases[0].status == "error"
+    assert "second call dies" in snap.cases[0].outputs[0]
 
 
 def test_run_suite_non_str_output_is_error(tmp_path):
@@ -75,7 +109,7 @@ def test_run_suite_non_str_output_is_error(tmp_path):
 
     snap = run_suite(get_registry()["bad"])
     assert snap.cases[0].status == "error"
-    assert "must be str" in snap.cases[0].output
+    assert "must be str" in snap.cases[0].outputs[0]
 
 
 def test_source_hash_changes_with_source():

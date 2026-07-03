@@ -102,49 +102,48 @@ def _load_cases(inputs_path: Path) -> list[dict]:
     return cases
 
 
-def run_suite(suite: Suite) -> Snapshot:
-    """Execute all cases for one suite and return a Snapshot."""
+def _run_case(func, inp, samples: int) -> tuple[list[str], float, str]:
+    """Run one case `samples` times -> (outputs, mean latency ms, status)."""
+    outputs: list[str] = []
+    latencies: list[float] = []
+    for _ in range(samples):
+        start = time.perf_counter()
+        try:
+            out = func(inp)
+        except Exception as e:  # target failure must not crash the run
+            latencies.append((time.perf_counter() - start) * 1000.0)
+            return [f"<error: {type(e).__name__}: {e}>"], _mean(latencies), "error"
+        latencies.append((time.perf_counter() - start) * 1000.0)
+        if not isinstance(out, str):
+            return (
+                [f"<error: output must be str, got {type(out).__name__}>"],
+                _mean(latencies),
+                "error",
+            )
+        outputs.append(out)
+    return outputs, _mean(latencies), "ok"
+
+
+def _mean(values: list[float]) -> float:
+    return sum(values) / len(values) if values else 0.0
+
+
+def run_suite(suite: Suite, samples: int = 1) -> Snapshot:
+    """Execute all cases for one suite (`samples` runs each) -> Snapshot."""
     cases = _load_cases(suite.inputs_path)
     results: list[CaseResult] = []
 
     for c in cases:
-        case_id = c["id"]
-        inp = c["input"]
-        start = time.perf_counter()
-        try:
-            out = suite.func(inp)
-            latency_ms = (time.perf_counter() - start) * 1000.0
-            if not isinstance(out, str):
-                results.append(
-                    CaseResult(
-                        id=case_id,
-                        input=inp,
-                        output=f"<error: output must be str, got {type(out).__name__}>",
-                        latency_ms=latency_ms,
-                        status="error",
-                    )
-                )
-                continue
-            results.append(
-                CaseResult(
-                    id=case_id,
-                    input=inp,
-                    output=out,
-                    latency_ms=latency_ms,
-                    status="ok",
-                )
+        outputs, latency_ms, status = _run_case(suite.func, c["input"], samples)
+        results.append(
+            CaseResult(
+                id=c["id"],
+                input=c["input"],
+                outputs=outputs,
+                latency_ms=latency_ms,
+                status=status,
             )
-        except Exception as e:  # target failure must not crash the run
-            latency_ms = (time.perf_counter() - start) * 1000.0
-            results.append(
-                CaseResult(
-                    id=case_id,
-                    input=inp,
-                    output=f"<error: {type(e).__name__}: {e}>",
-                    latency_ms=latency_ms,
-                    status="error",
-                )
-            )
+        )
 
     return Snapshot(
         suite=suite.name,
@@ -154,8 +153,8 @@ def run_suite(suite: Suite) -> Snapshot:
     )
 
 
-def run_all(path: str | Path = ".") -> dict[str, Snapshot]:
+def run_all(path: str | Path = ".", samples: int = 1) -> dict[str, Snapshot]:
     """Discover suites under ``path`` and run them all."""
     discover(path)
     registry = get_registry()
-    return {name: run_suite(suite) for name, suite in registry.items()}
+    return {name: run_suite(suite, samples=samples) for name, suite in registry.items()}

@@ -42,6 +42,19 @@ def test_cache_corrupt_file_recovers(tmp_path):
     assert c.get("anything") is None
 
 
+def test_cache_model_change_invalidates(tmp_path):
+    path = tmp_path / "embeddings.npy"
+    c1 = EmbeddingCache(path, model_name="model-a")
+    c1.put("k", np.array([1.0]))
+    c1.save()
+
+    c2 = EmbeddingCache(path, model_name="model-a")
+    assert c2.get("k") is not None  # same model: kept
+
+    c3 = EmbeddingCache(path, model_name="model-b")
+    assert c3.get("k") is None  # different model: discarded
+
+
 def test_warm_cache_skips_embed_fn(tmp_path):
     """Second compare over the same texts must not call embed_fn."""
     from pdrift.cli import _compare
@@ -52,7 +65,7 @@ def test_warm_cache_skips_embed_fn(tmp_path):
             suite="s",
             created_at="x",
             function_source_hash="h",
-            cases=[CaseResult(id="1", input="a", output=out, latency_ms=1, status="ok")],
+            cases=[CaseResult(id="1", input="a", outputs=[out], latency_ms=1, status="ok")],
         )
 
     calls = []

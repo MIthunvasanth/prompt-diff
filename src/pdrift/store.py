@@ -12,7 +12,8 @@ from pydantic import BaseModel
 PDRIFT_DIR = Path(".pdrift")
 
 # Bump when the snapshot JSON layout changes incompatibly.
-SCHEMA_VERSION = 1
+# v1: single `output: str` per case. v2: multi-sample `outputs: list[str]`.
+SCHEMA_VERSION = 2
 
 
 class SnapshotSchemaError(ValueError):
@@ -24,12 +25,18 @@ class CaseResult(BaseModel):
 
     id: str
     input: Union[str, dict]
-    output: str
+    # All sampled outputs for this case (N = --samples at snapshot time,
+    # always 1 for check runs).
+    outputs: list[str]
+    # Mean wall-clock latency across samples.
     latency_ms: float
     status: str  # "ok" | "error"
-    # Cosine similarity vs the baseline output, filled in by `pdrift check`.
+    # Similarity of the check output vs the *closest* baseline sample.
     # None when not compared (snapshot runs, errors, new/missing cases).
     similarity: Optional[float] = None
+    # Minimum pairwise similarity among the baseline samples (needs >= 2
+    # samples). Filled in by `pdrift check`, None otherwise.
+    noise_floor: Optional[float] = None
 
 
 class Snapshot(BaseModel):
@@ -65,8 +72,9 @@ def write_snapshot(path: Path, snapshot: Snapshot) -> None:
     for c in data["cases"]:
         # Full-precision floats churn git diffs for no benefit.
         c["latency_ms"] = round(c["latency_ms"], 2)
-        if c.get("similarity") is not None:
-            c["similarity"] = round(c["similarity"], 4)
+        for key in ("similarity", "noise_floor"):
+            if c.get(key) is not None:
+                c[key] = round(c[key], 4)
     text = json.dumps(data, indent=2, sort_keys=True, ensure_ascii=False)
     path.write_text(text + "\n", encoding="utf-8")
 
@@ -79,6 +87,12 @@ def read_snapshot(path: Path) -> Snapshot:
         raise SnapshotSchemaError(
             f"{path}: missing 'schema_version' - this snapshot was written by an "
             f"older pdrift (pre-schema format). Re-create it with `pdrift snapshot`."
+        )
+    if version == 1:
+        raise SnapshotSchemaError(
+            f"{path}: schema_version 1 (single-output format) - this pdrift "
+            f"stores multi-sample baselines (schema_version {SCHEMA_VERSION}). "
+            f"Re-run `pdrift snapshot` to regenerate it."
         )
     if version != SCHEMA_VERSION:
         raise SnapshotSchemaError(

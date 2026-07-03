@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable, Optional
@@ -11,8 +12,11 @@ from rich.console import Console
 from rich.markup import escape
 from rich.table import Table
 
+from pdrift import config as config_mod
 from pdrift import store
-from pdrift.runner import run_all
+from pdrift.decorator import get_registry
+from pdrift.jsondiff import Change, diff_json, is_long_string_change
+from pdrift.runner import discover, run_suite
 from pdrift.store import Snapshot, SnapshotSchemaError, read_snapshot
 
 app = typer.Typer(
@@ -25,24 +29,35 @@ console = Console()
 # --- comparison ------------------------------------------------------------
 
 # Per-case comparison verdicts.
-IDENTICAL = "identical"    # exact string match (no embedding computed)
-TRIVIAL = "trivial"        # differs, but cosine similarity >= threshold
-MEANINGFUL = "meaningful"  # differs, cosine similarity < threshold
+IDENTICAL = "identical"    # exact match to a baseline sample, or same JSON values
+TRIVIAL = "trivial"        # differs, but within threshold / noise floor
+MEANINGFUL = "meaningful"  # more different from baselines than they are from each other
 NEW = "new case"
 MISSING = "missing case"
 ERROR = "error"
 
-DEFAULT_THRESHOLD = 0.90
+DEFAULT_THRESHOLD = float(config_mod.DEFAULTS["threshold"])
 TRUNCATE_AT = 200
+
+_SENTINEL = object()
 
 
 @dataclass
 class CompareRow:
     id: str
     verdict: str
-    similarity: Optional[float]
-    base_output: Optional[str]
-    cur_output: Optional[str]
+    similarity: Optional[float] = None
+    noise_floor: Optional[float] = None
+    base_output: Optional[str] = None   # closest baseline sample (for display)
+    cur_output: Optional[str] = None
+    json_changes: Optional[list[Change]] = None
+
+
+def _try_json(text: str):
+    try:
+        return json.loads(text)
+    except (json.JSONDecodeError, TypeError):
+        return _SENTINEL
 
 
 def _compare(
@@ -51,61 +66,144 @@ def _compare(
     threshold: float = DEFAULT_THRESHOLD,
     embed_fn: Optional[Callable] = None,
     cache=None,
+    model_name: Optional[str] = None,
 ) -> list[CompareRow]:
-    """Classify each case; embeddings are computed only for non-identical ok cases."""
+    """Classify each case.
+
+    Text cases: MEANINGFUL only if similarity(new, closest baseline sample)
+    < min(noise floor, threshold), where the noise floor is the minimum
+    pairwise similarity among the baseline samples (>= 2 samples required).
+    JSON cases: structural diff instead of embeddings; long string values
+    fall back to embedding similarity.
+    """
     base_by_id = {c.id: c for c in baseline.cases} if baseline else {}
     cur_by_id = {c.id: c for c in current.cases}
 
     rows: list[CompareRow] = []
-    pending: list[tuple[int, str, str]] = []  # (row index, baseline text, current text)
+    embed_jobs: list[tuple[int, list[str], str]] = []  # (row idx, samples, current)
+    json_jobs: list[tuple[int, list[Change]]] = []
 
     for cid, cur in cur_by_id.items():
         base = base_by_id.get(cid)
+        cur_out = cur.outputs[0] if cur.outputs else ""
         if cur.status == "error":
-            rows.append(CompareRow(cid, ERROR, None, base.output if base else None, cur.output))
-        elif base is None:
-            rows.append(CompareRow(cid, NEW, None, None, cur.output))
-        elif cur.output == base.output:
-            # Exact match: skip embedding entirely.
-            rows.append(CompareRow(cid, IDENTICAL, 1.0, base.output, cur.output))
+            rows.append(CompareRow(
+                cid, ERROR,
+                base_output=base.outputs[0] if base and base.outputs else None,
+                cur_output=cur_out,
+            ))
+            continue
+        if base is None:
+            rows.append(CompareRow(cid, NEW, cur_output=cur_out))
+            continue
+        if cur_out in base.outputs:
+            # Exact match to a stored sample: no embedding needed.
+            rows.append(CompareRow(cid, IDENTICAL, similarity=1.0,
+                                   base_output=cur_out, cur_output=cur_out))
+            continue
+
+        cur_parsed = _try_json(cur_out)
+        parsed_samples = [
+            (s, p) for s, p in ((s, _try_json(s)) for s in base.outputs)
+            if p is not _SENTINEL
+        ]
+        if cur_parsed is not _SENTINEL and parsed_samples:
+            # JSON path: structural diff, no whole-output embedding.
+            all_diffs = [(s, diff_json(p, cur_parsed)) for s, p in parsed_samples]
+            if any(not d for _, d in all_diffs):
+                # Same keys and values as some sample (formatting differences only).
+                rows.append(CompareRow(cid, IDENTICAL, similarity=1.0,
+                                       base_output=base.outputs[0], cur_output=cur_out))
+                continue
+            closest_sample, changes = min(all_diffs, key=lambda t: len(t[1]))
+            rows.append(CompareRow(cid, MEANINGFUL, base_output=closest_sample,
+                                   cur_output=cur_out, json_changes=changes))
+            json_jobs.append((len(rows) - 1, changes))
         else:
-            rows.append(CompareRow(cid, MEANINGFUL, None, base.output, cur.output))
-            pending.append((len(rows) - 1, base.output, cur.output))
+            rows.append(CompareRow(cid, MEANINGFUL,
+                                   base_output=base.outputs[0], cur_output=cur_out))
+            embed_jobs.append((len(rows) - 1, list(base.outputs), cur_out))
 
     for cid, base in base_by_id.items():
         if cid not in cur_by_id:
-            rows.append(CompareRow(cid, MISSING, None, base.output, None))
+            rows.append(CompareRow(
+                cid, MISSING,
+                base_output=base.outputs[0] if base.outputs else None,
+            ))
 
-    if pending:
+    long_changes = [
+        ch for _, changes in json_jobs for ch in changes if is_long_string_change(ch)
+    ]
+
+    if embed_jobs or long_changes:
         from pdrift import embed as embed_mod  # lazy: numpy/fastembed only when needed
 
         if embed_fn is None:
-            embed_fn = embed_mod.embed_texts
+            resolved_model = model_name or config_mod.DEFAULTS["model"]
+
+            def embed_fn(texts, _m=resolved_model):
+                return embed_mod.embed_texts(texts, model_name=_m)
+
         if cache is None:
             cache = embed_mod.EmbeddingCache()
 
         # One batch for every text whose embedding isn't cached yet.
         to_embed: list[str] = []
-        for _, base_text, cur_text in pending:
-            for text in (base_text, cur_text):
-                if cache.get(embed_mod.text_hash(text)) is None and text not in to_embed:
-                    to_embed.append(text)
+
+        def want(text: str) -> None:
+            if cache.get(embed_mod.text_hash(text)) is None and text not in to_embed:
+                to_embed.append(text)
+
+        for _, samples, cur_out in embed_jobs:
+            for s in samples:
+                want(s)
+            want(cur_out)
+        for ch in long_changes:
+            want(ch.old)
+            want(ch.new)
         if to_embed:
             vectors = embed_fn(to_embed)
             for text, vec in zip(to_embed, vectors):
                 cache.put(embed_mod.text_hash(text), vec)
 
-        for idx, base_text, cur_text in pending:
-            sim = embed_mod.cosine(
-                cache.get(embed_mod.text_hash(base_text)),
-                cache.get(embed_mod.text_hash(cur_text)),
-            )
-            rows[idx].similarity = sim
-            rows[idx].verdict = TRIVIAL if sim >= threshold else MEANINGFUL
+        def vec(text: str):
+            return cache.get(embed_mod.text_hash(text))
+
+        for idx, samples, cur_out in embed_jobs:
+            sims = [(embed_mod.cosine(vec(cur_out), vec(s)), s) for s in samples]
+            best, closest = max(sims, key=lambda t: t[0])
+            floor = None
+            if len(samples) >= 2:
+                floor = min(
+                    embed_mod.cosine(vec(samples[i]), vec(samples[j]))
+                    for i in range(len(samples))
+                    for j in range(i + 1, len(samples))
+                )
+            # The new output must be more different from the baselines than
+            # the baselines are from each other.
+            bar = min(floor, threshold) if floor is not None else threshold
+            row = rows[idx]
+            row.similarity = best
+            row.noise_floor = floor
+            row.base_output = closest
+            row.verdict = MEANINGFUL if best < bar else TRIVIAL
+
+        for ch in long_changes:
+            sim = embed_mod.cosine(vec(ch.old), vec(ch.new))
+            ch.similarity = sim
+            ch.trivial = sim >= threshold
+
+    for idx, changes in json_jobs:
+        # Only-trivial long-string edits: the structure and short values held.
+        rows[idx].verdict = (
+            TRIVIAL if changes and all(ch.trivial for ch in changes) else MEANINGFUL
+        )
 
     rows.sort(key=lambda r: r.id)
     return rows
 
+
+# --- rendering ---------------------------------------------------------------
 
 _COUNT_STYLE = {
     IDENTICAL: "green",
@@ -123,11 +221,45 @@ def _styled_count(verdict: str, n: int) -> str:
     return f"[{_COUNT_STYLE[verdict]}]{n}[/{_COUNT_STYLE[verdict]}]"
 
 
-def _trunc(text: Optional[str]) -> str:
+def _trunc(text: Optional[str], limit: int = TRUNCATE_AT) -> str:
     text = text or ""
-    if len(text) > TRUNCATE_AT:
-        return text[:TRUNCATE_AT] + "…"
+    if len(text) > limit:
+        return text[:limit] + "..."
     return text
+
+
+def _short_value(value) -> str:
+    return _trunc(json.dumps(value, ensure_ascii=False), 40)
+
+
+def _fmt_change(ch: Change) -> str:
+    if ch.kind == "removed":
+        return f"[red]- removed {escape(ch.path)}[/red]"
+    if ch.kind == "added":
+        return f"[green]+ added {escape(ch.path)}[/green]"
+    if ch.similarity is not None:
+        tag = "trivial" if ch.trivial else "below threshold"
+        return (
+            f"[yellow]~ {escape(ch.path)}: long string changed "
+            f"(sim {ch.similarity:.4f}, {tag})[/yellow]"
+        )
+    return (
+        f"[yellow]~ {escape(ch.path)}: "
+        f"{escape(_short_value(ch.old))} -> {escape(_short_value(ch.new))}[/yellow]"
+    )
+
+
+def _fmt_diff(row: CompareRow) -> str:
+    if row.json_changes is not None:
+        return "\n".join(_fmt_change(ch) for ch in row.json_changes)
+    return (
+        f"[red]- {escape(_trunc(row.base_output))}[/red]\n"
+        f"[green]+ {escape(_trunc(row.cur_output))}[/green]"
+    )
+
+
+def _fmt_opt(value: Optional[float]) -> str:
+    return f"{value:.4f}" if value is not None else "-"
 
 
 # --- commands --------------------------------------------------------------
@@ -135,27 +267,38 @@ def _trunc(text: Optional[str]) -> str:
 @app.command()
 def snapshot(
     path: Path = typer.Argument(Path("."), help="Directory to discover suites in."),
+    samples: Optional[int] = typer.Option(
+        None, "--samples", min=1,
+        help="Runs per case; all sample outputs are stored in the baseline.",
+    ),
 ) -> None:
     """Run all suites and write baselines."""
-    snapshots = run_all(path)
-    if not snapshots:
+    cfg = config_mod.load_config()
+    discover(path)
+    registry = get_registry()
+    if not registry:
         console.print("[yellow]No suites found.[/yellow]")
         raise typer.Exit(code=0)
 
     table = Table(title="pdrift snapshot")
     table.add_column("suite")
     table.add_column("cases", justify="right")
+    table.add_column("samples", justify="right")
     table.add_column("ok", justify="right")
     table.add_column("errors", justify="right")
     table.add_column("baseline")
 
-    for name, snap in snapshots.items():
+    for name, suite in registry.items():
+        n, n_src = config_mod.resolve("samples", cfg, suite=name, flag_value=samples)
+        n = int(n)
+        snap = run_suite(suite, samples=n)
         store.write_snapshot(store.baseline_path(name), snap)
         n_ok = sum(1 for c in snap.cases if c.status == "ok")
         n_err = sum(1 for c in snap.cases if c.status == "error")
         table.add_row(
             name,
             str(len(snap.cases)),
+            f"{n} ({n_src})",
             str(n_ok),
             str(n_err),
             str(store.baseline_path(name)),
@@ -167,21 +310,22 @@ def snapshot(
 @app.command()
 def check(
     path: Path = typer.Argument(Path("."), help="Directory to discover suites in."),
-    threshold: float = typer.Option(
-        DEFAULT_THRESHOLD,
-        "--threshold",
+    threshold: Optional[float] = typer.Option(
+        None, "--threshold",
         help="Cosine similarity at/above which a changed output counts as trivial.",
     ),
 ) -> None:
     """Run all suites and bucket changes: identical / trivial / meaningful."""
     from pdrift import embed as embed_mod  # lazy: keep non-check commands light
 
-    snapshots = run_all(path)
-    if not snapshots:
+    cfg = config_mod.load_config()
+    discover(path)
+    registry = get_registry()
+    if not registry:
         console.print("[yellow]No suites found.[/yellow]")
         raise typer.Exit(code=0)
 
-    summary = Table(title=f"pdrift check (threshold {threshold})")
+    summary = Table(title="pdrift check")
     summary.add_column("suite")
     for col in (IDENTICAL, TRIVIAL, MEANINGFUL, NEW, MISSING, ERROR):
         summary.add_column(col, justify="right")
@@ -189,7 +333,15 @@ def check(
     detail_tables: list[Table] = []
     fail = False
 
-    for name, snap in snapshots.items():
+    for name, suite in registry.items():
+        thr, thr_src = config_mod.resolve("threshold", cfg, suite=name, flag_value=threshold)
+        thr = float(thr)
+        model, _ = config_mod.resolve("model", cfg, suite=name)
+        # Header line: effective threshold and where it came from.
+        console.print(f"[dim]{name}: threshold {thr} (source: {escape(thr_src)})[/dim]")
+
+        snap = run_suite(suite)  # check runs each case once
+
         bpath = store.baseline_path(name)
         baseline = None
         if bpath.exists():
@@ -200,14 +352,17 @@ def check(
                 fail = True
                 continue
 
-        cache = embed_mod.EmbeddingCache(store.embeddings_path(name))
-        rows = _compare(baseline, snap, threshold=threshold, cache=cache)
+        cache = embed_mod.EmbeddingCache(store.embeddings_path(name), model_name=model)
+        rows = _compare(baseline, snap, threshold=thr, cache=cache, model_name=model)
         cache.save()
 
-        # Persist this run (with similarity scores) so `accept` can promote it.
-        sim_by_id = {r.id: r.similarity for r in rows}
+        # Persist this run (with scores) so `accept` can promote it.
+        row_by_id = {r.id: r for r in rows}
         for c in snap.cases:
-            c.similarity = sim_by_id.get(c.id)
+            r = row_by_id.get(c.id)
+            if r is not None:
+                c.similarity = r.similarity
+                c.noise_floor = r.noise_floor
         store.write_snapshot(store.latest_path(name), snap)
 
         counts = {v: 0 for v in (IDENTICAL, TRIVIAL, MEANINGFUL, NEW, MISSING, ERROR)}
@@ -224,13 +379,10 @@ def check(
             dt = Table(title=f"meaningful changes - {name}")
             dt.add_column("case")
             dt.add_column("sim", justify="right")
-            dt.add_column("baseline vs current", overflow="fold")
+            dt.add_column("noise floor", justify="right")
+            dt.add_column("diff", overflow="fold")
             for r in m_rows:
-                diff = (
-                    f"[red]- {escape(_trunc(r.base_output))}[/red]\n"
-                    f"[green]+ {escape(_trunc(r.cur_output))}[/green]"
-                )
-                dt.add_row(r.id, f"{r.similarity:.4f}" if r.similarity is not None else "-", diff)
+                dt.add_row(r.id, _fmt_opt(r.similarity), _fmt_opt(r.noise_floor), _fmt_diff(r))
             detail_tables.append(dt)
 
     console.print(summary)
@@ -249,10 +401,6 @@ def accept(
     path: Path = typer.Argument(Path("."), help="Directory to discover suites in."),
 ) -> None:
     """Promote the latest check run to the baseline for each suite."""
-    # Discover suites so we know which ones exist (populates the registry).
-    from pdrift.runner import discover
-    from pdrift.decorator import get_registry
-
     discover(path)
     names = list(get_registry().keys())
     if not names:
@@ -269,9 +417,10 @@ def accept(
             table.add_row(name, "[red]no latest run — run `pdrift check` first[/red]")
             continue
         latest = read_snapshot(lpath)
-        # Similarity was measured against the *old* baseline — meaningless in the new one.
+        # Scores were measured against the *old* baseline — meaningless in the new one.
         for c in latest.cases:
             c.similarity = None
+            c.noise_floor = None
         store.write_snapshot(store.baseline_path(name), latest)
         table.add_row(name, "[green]baseline updated[/green]")
 

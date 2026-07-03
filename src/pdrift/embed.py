@@ -12,9 +12,12 @@ from typing import Optional
 
 import numpy as np
 
-DEFAULT_MODEL = "BAAI/bge-small-en-v1.5"
+from pdrift.config import DEFAULT_MODEL
 
-_model = None
+_models: dict[str, object] = {}
+
+# Reserved cache key recording which model produced the cached vectors.
+_MODEL_META_KEY = "__model__"
 
 
 def text_hash(text: str) -> str:
@@ -22,19 +25,18 @@ def text_hash(text: str) -> str:
     return hashlib.sha256(text.encode("utf-8")).hexdigest()
 
 
-def _get_model():
-    global _model
-    if _model is None:
+def _get_model(model_name: str):
+    if model_name not in _models:
         # Heavy import + ONNX model load — deferred until actually embedding.
         from fastembed import TextEmbedding
 
-        _model = TextEmbedding(model_name=DEFAULT_MODEL)
-    return _model
+        _models[model_name] = TextEmbedding(model_name=model_name)
+    return _models[model_name]
 
 
-def embed_texts(texts: list[str]) -> np.ndarray:
+def embed_texts(texts: list[str], model_name: str = DEFAULT_MODEL) -> np.ndarray:
     """Embed a batch of texts -> (n, dim) float array."""
-    return np.array(list(_get_model().embed(texts)))
+    return np.array(list(_get_model(model_name).embed(texts)))
 
 
 def cosine(a: np.ndarray, b: np.ndarray) -> float:
@@ -49,10 +51,11 @@ class EmbeddingCache:
 
     Stored as a pickled dict inside `.pdrift/<suite>/embeddings.npy` so repeated
     checks never re-embed unchanged outputs. A `path` of None gives a purely
-    in-memory cache (used for ad-hoc comparisons and tests).
+    in-memory cache (used for ad-hoc comparisons and tests). Vectors from a
+    different embedding model are discarded on load.
     """
 
-    def __init__(self, path: Optional[Path] = None):
+    def __init__(self, path: Optional[Path] = None, model_name: Optional[str] = None):
         self.path = path
         self._data: dict[str, np.ndarray] = {}
         self._dirty = False
@@ -64,9 +67,17 @@ class EmbeddingCache:
             except Exception:
                 # Corrupt/old cache: start fresh, it will be rebuilt.
                 self._data = {}
+        if model_name is not None:
+            cached_model = self._data.get(_MODEL_META_KEY)
+            if cached_model is not None and cached_model != model_name:
+                self._data = {}  # different model: vectors are incomparable
+            if self._data.get(_MODEL_META_KEY) != model_name:
+                self._data[_MODEL_META_KEY] = model_name
+                self._dirty = True
 
     def get(self, key: str) -> Optional[np.ndarray]:
-        return self._data.get(key)
+        value = self._data.get(key)
+        return None if key == _MODEL_META_KEY else value
 
     def put(self, key: str, vector: np.ndarray) -> None:
         self._data[key] = np.asarray(vector)
