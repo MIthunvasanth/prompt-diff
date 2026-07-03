@@ -4,12 +4,19 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
-from typing import Union
+from typing import Optional, Union
 
 from pydantic import BaseModel
 
 # Where snapshots live, relative to the current working directory.
 PDRIFT_DIR = Path(".pdrift")
+
+# Bump when the snapshot JSON layout changes incompatibly.
+SCHEMA_VERSION = 1
+
+
+class SnapshotSchemaError(ValueError):
+    """Raised when a snapshot file's schema version is missing or unsupported."""
 
 
 class CaseResult(BaseModel):
@@ -20,11 +27,15 @@ class CaseResult(BaseModel):
     output: str
     latency_ms: float
     status: str  # "ok" | "error"
+    # Cosine similarity vs the baseline output, filled in by `pdrift check`.
+    # None when not compared (snapshot runs, errors, new/missing cases).
+    similarity: Optional[float] = None
 
 
 class Snapshot(BaseModel):
     """A full run of one suite (used for both baseline.json and latest.json)."""
 
+    schema_version: int = SCHEMA_VERSION
     suite: str
     created_at: str
     function_source_hash: str
@@ -43,14 +54,36 @@ def latest_path(suite_name: str) -> Path:
     return suite_dir(suite_name) / "latest.json"
 
 
+def embeddings_path(suite_name: str) -> Path:
+    return suite_dir(suite_name) / "embeddings.npy"
+
+
 def write_snapshot(path: Path, snapshot: Snapshot) -> None:
     """Write a snapshot as pretty-printed JSON with sorted keys (clean diffs)."""
     path.parent.mkdir(parents=True, exist_ok=True)
     data = snapshot.model_dump()
+    for c in data["cases"]:
+        # Full-precision floats churn git diffs for no benefit.
+        c["latency_ms"] = round(c["latency_ms"], 2)
+        if c.get("similarity") is not None:
+            c["similarity"] = round(c["similarity"], 4)
     text = json.dumps(data, indent=2, sort_keys=True, ensure_ascii=False)
     path.write_text(text + "\n", encoding="utf-8")
 
 
 def read_snapshot(path: Path) -> Snapshot:
     text = path.read_text(encoding="utf-8")
-    return Snapshot.model_validate_json(text)
+    data = json.loads(text)
+    version = data.get("schema_version") if isinstance(data, dict) else None
+    if version is None:
+        raise SnapshotSchemaError(
+            f"{path}: missing 'schema_version' - this snapshot was written by an "
+            f"older pdrift (pre-schema format). Re-create it with `pdrift snapshot`."
+        )
+    if version != SCHEMA_VERSION:
+        raise SnapshotSchemaError(
+            f"{path}: schema_version {version} is not supported by this pdrift "
+            f"(supports {SCHEMA_VERSION}). Upgrade pdrift or re-create the "
+            f"snapshot with `pdrift snapshot`."
+        )
+    return Snapshot.model_validate(data)

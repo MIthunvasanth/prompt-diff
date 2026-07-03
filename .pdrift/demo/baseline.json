@@ -3,40 +3,46 @@
     {
       "id": "greet",
       "input": "hello world",
-      "latency_ms": 0.001400010660290718,
+      "latency_ms": 0.0,
       "output": "hello world",
+      "similarity": null,
       "status": "ok"
     },
     {
       "id": "name",
       "input": "pdrift",
-      "latency_ms": 0.0011999800335615873,
+      "latency_ms": 0.0,
       "output": "pdrift",
+      "similarity": null,
       "status": "ok"
     },
     {
       "id": "3",
       "input": "third case has no id",
-      "latency_ms": 0.0005999754648655653,
+      "latency_ms": 0.0,
       "output": "third case has no id",
+      "similarity": null,
       "status": "ok"
     },
     {
       "id": "unicode",
       "input": "café über naïve",
-      "latency_ms": 0.001100008375942707,
+      "latency_ms": 0.0,
       "output": "café über naïve",
+      "similarity": null,
       "status": "ok"
     },
     {
       "id": "mixed",
       "input": "MixedCase Text",
-      "latency_ms": 0.000500003807246685,
+      "latency_ms": 0.0,
       "output": "mixedcase text",
+      "similarity": null,
       "status": "ok"
     }
   ],
-  "created_at": "2026-07-03T16:01:52.330664+00:00",
+  "created_at": "2026-07-03T16:18:12.773717+00:00",
   "function_source_hash": "aab27664589d1c266f2152c21f0a50686b3eaa8b8c90e159892a03f082418898",
+  "schema_version": 1,
   "suite": "demo"
 }

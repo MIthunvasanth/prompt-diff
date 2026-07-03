@@ -1,0 +1,48 @@
+{
+  "cases": [
+    {
+      "id": "coffee-study",
+      "input": "coffee-study",
+      "latency_ms": 0.0,
+      "output": "The study found no link between coffee consumption and heart disease.",
+      "similarity": null,
+      "status": "ok"
+    },
+    {
+      "id": "deploy-status",
+      "input": "deploy-status",
+      "latency_ms": 0.0,
+      "output": "The deployment completed successfully and no downtime was reported.",
+      "similarity": null,
+      "status": "ok"
+    },
+    {
+      "id": "greeting",
+      "input": "greeting",
+      "latency_ms": 0.0,
+      "output": "Hello! How can I help you today?",
+      "similarity": null,
+      "status": "ok"
+    },
+    {
+      "id": "refund-policy",
+      "input": "refund-policy",
+      "latency_ms": 0.0,
+      "output": "You can return the item within 30 days for a full refund.",
+      "similarity": null,
+      "status": "ok"
+    },
+    {
+      "id": "weather",
+      "input": "weather",
+      "latency_ms": 0.0,
+      "output": "Tomorrow will be sunny with a high of 25 degrees.",
+      "similarity": null,
+      "status": "ok"
+    }
+  ],
+  "created_at": "2026-07-03T16:18:12.775278+00:00",
+  "function_source_hash": "f8674547ddebe2f75c36b8dd2c23fd0a31ec2eb63d92bc1e7debb49ce1af10d4",
+  "schema_version": 1,
+  "suite": "llm"
+}
