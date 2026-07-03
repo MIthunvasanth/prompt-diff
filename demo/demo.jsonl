@@ -1,0 +1,5 @@
+{"id": "greet", "input": "hello world"}
+{"id": "name", "input": "pdrift"}
+{"input": "third case has no id"}
+{"id": "unicode", "input": "café über naïve"}
+{"id": "mixed", "input": "MixedCase Text"}

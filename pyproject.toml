@@ -1,0 +1,32 @@
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[project]
+name = "pdrift"
+version = "0.1.0.dev0"
+description = "Snapshot/regression testing for LLM prompts - like jest snapshots, but for prompt outputs."
+readme = "README.md"
+requires-python = ">=3.10"
+license = { text = "MIT" }
+authors = [{ name = "Mithun" }]
+dependencies = [
+    "typer>=0.12",
+    "rich>=13.0",
+    "pydantic>=2.0",
+]
+
+[project.optional-dependencies]
+dev = ["pytest>=7.0"]
+
+[project.scripts]
+pdrift = "pdrift.cli:main"
+
+[tool.hatch.version]
+path = "src/pdrift/__init__.py"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/pdrift"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
