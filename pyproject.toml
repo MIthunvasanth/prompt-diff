@@ -4,12 +4,26 @@ build-backend = "hatchling.build"
 
 [project]
 name = "pdrift"
-version = "0.1.0.dev0"
-description = "Snapshot/regression testing for LLM prompts - like jest snapshots, but for prompt outputs."
+dynamic = ["version"]
+description = "Snapshot testing for LLM prompts - catch meaningful output drift, ignore harmless rephrasing. Local embeddings, no API key."
 readme = "README.md"
 requires-python = ">=3.10"
 license = { text = "MIT" }
 authors = [{ name = "Mithun" }]
+keywords = ["llm", "testing", "snapshot", "regression", "prompts", "drift", "embeddings"]
+classifiers = [
+    "Development Status :: 4 - Beta",
+    "Intended Audience :: Developers",
+    "License :: OSI Approved :: MIT License",
+    "Operating System :: OS Independent",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.10",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Topic :: Software Development :: Testing",
+    "Topic :: Scientific/Engineering :: Artificial Intelligence",
+    "Framework :: Pytest",
+]
 dependencies = [
     "typer>=0.12",
     "rich>=13.0",
@@ -20,10 +34,19 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
-dev = ["pytest>=7.0"]
+dev = ["pytest>=7.0", "ruff>=0.4", "build>=1.0"]
+
+[project.urls]
+Homepage = "https://github.com/MIthunvasanth/pdrift"
+Repository = "https://github.com/MIthunvasanth/pdrift"
+Issues = "https://github.com/MIthunvasanth/pdrift/issues"
+Changelog = "https://github.com/MIthunvasanth/pdrift/blob/main/CHANGELOG.md"
 
 [project.scripts]
 pdrift = "pdrift.cli:main"
+
+[project.entry-points.pytest11]
+pdrift = "pdrift.pytest_plugin"
 
 [tool.hatch.version]
 path = "src/pdrift/__init__.py"
@@ -33,3 +56,10 @@ packages = ["src/pdrift"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+
+[tool.ruff]
+line-length = 100
+target-version = "py310"
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I"]

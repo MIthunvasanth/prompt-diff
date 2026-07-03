@@ -54,7 +54,8 @@ def _import_file(file: Path) -> None:
     # serve a stale __pycache__ .pyc when a file is rewritten within the same
     # (coarse, on Windows) mtime tick -- exactly the "edit then re-check" flow.
     mod_name = f"pdrift_discovered_{file.stem}"
-    source = file.read_text(encoding="utf-8")
+    # utf-8-sig: tolerate the BOM that Windows editors/PowerShell often prepend.
+    source = file.read_text(encoding="utf-8-sig")
     code = compile(source, str(file), "exec")
 
     module = importlib.util.module_from_spec(
@@ -82,7 +83,8 @@ def _load_cases(inputs_path: Path) -> list[dict]:
         raise FileNotFoundError(f"inputs file not found: {inputs_path}")
 
     cases: list[dict] = []
-    text = inputs_path.read_text(encoding="utf-8")
+    # utf-8-sig: tolerate the BOM that Windows editors/PowerShell often prepend.
+    text = inputs_path.read_text(encoding="utf-8-sig")
     line_no = 0
     for raw in text.splitlines():
         line_no += 1

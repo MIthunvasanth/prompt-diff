@@ -26,6 +26,44 @@ app = typer.Typer(
 console = Console()
 
 
+def _version_callback(value: bool) -> None:
+    if value:
+        from pdrift import __version__
+
+        console.print(f"pdrift {__version__}")
+        raise typer.Exit()
+
+
+@app.callback()
+def _main(
+    version: bool = typer.Option(
+        None, "--version", callback=_version_callback, is_eager=True,
+        help="Show the pdrift version and exit.",
+    ),
+) -> None:
+    """Snapshot testing for LLM prompts."""
+
+
+def _no_suites_message(path: Path) -> str:
+    return (
+        f"No suites found in '{path}'.\n"
+        "pdrift discovers @case-decorated functions in files matching "
+        "pdrift_*.py or test_*.py.\n"
+        "Point it at your suite directory, e.g.: pdrift check path/to/suites"
+    )
+
+
+def _discover_or_exit(path: Path) -> None:
+    try:
+        discover(path)
+    except Exception as e:  # a user suite file failed to import
+        console.print(
+            f"[bold red]error:[/bold red] failed to import a suite file: "
+            f"{escape(f'{type(e).__name__}: {e}')}"
+        )
+        raise typer.Exit(code=1)
+
+
 # --- comparison ------------------------------------------------------------
 
 # Per-case comparison verdicts.
@@ -274,10 +312,10 @@ def snapshot(
 ) -> None:
     """Run all suites and write baselines."""
     cfg = config_mod.load_config()
-    discover(path)
+    _discover_or_exit(path)
     registry = get_registry()
     if not registry:
-        console.print("[yellow]No suites found.[/yellow]")
+        console.print(f"[yellow]{escape(_no_suites_message(path))}[/yellow]")
         raise typer.Exit(code=0)
 
     table = Table(title="pdrift snapshot")
@@ -288,10 +326,16 @@ def snapshot(
     table.add_column("errors", justify="right")
     table.add_column("baseline")
 
+    fail = False
     for name, suite in registry.items():
         n, n_src = config_mod.resolve("samples", cfg, suite=name, flag_value=samples)
         n = int(n)
-        snap = run_suite(suite, samples=n)
+        try:
+            snap = run_suite(suite, samples=n)
+        except (ValueError, FileNotFoundError) as e:
+            console.print(f"[bold red]error:[/bold red] {escape(str(e))}")
+            fail = True
+            continue
         store.write_snapshot(store.baseline_path(name), snap)
         n_ok = sum(1 for c in snap.cases if c.status == "ok")
         n_err = sum(1 for c in snap.cases if c.status == "error")
@@ -305,6 +349,8 @@ def snapshot(
         )
 
     console.print(table)
+    if fail:
+        raise typer.Exit(code=1)
 
 
 @app.command()
@@ -319,10 +365,10 @@ def check(
     from pdrift import embed as embed_mod  # lazy: keep non-check commands light
 
     cfg = config_mod.load_config()
-    discover(path)
+    _discover_or_exit(path)
     registry = get_registry()
     if not registry:
-        console.print("[yellow]No suites found.[/yellow]")
+        console.print(f"[yellow]{escape(_no_suites_message(path))}[/yellow]")
         raise typer.Exit(code=0)
 
     summary = Table(title="pdrift check")
@@ -340,7 +386,12 @@ def check(
         # Header line: effective threshold and where it came from.
         console.print(f"[dim]{name}: threshold {thr} (source: {escape(thr_src)})[/dim]")
 
-        snap = run_suite(suite)  # check runs each case once
+        try:
+            snap = run_suite(suite)  # check runs each case once
+        except (ValueError, FileNotFoundError) as e:
+            console.print(f"[bold red]error:[/bold red] {escape(str(e))}")
+            fail = True
+            continue
 
         bpath = store.baseline_path(name)
         baseline = None
@@ -401,10 +452,10 @@ def accept(
     path: Path = typer.Argument(Path("."), help="Directory to discover suites in."),
 ) -> None:
     """Promote the latest check run to the baseline for each suite."""
-    discover(path)
+    _discover_or_exit(path)
     names = list(get_registry().keys())
     if not names:
-        console.print("[yellow]No suites found.[/yellow]")
+        console.print(f"[yellow]{escape(_no_suites_message(path))}[/yellow]")
         raise typer.Exit(code=0)
 
     table = Table(title="pdrift accept")

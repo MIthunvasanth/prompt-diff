@@ -17,7 +17,9 @@ BASE = {
 
 VARIANT = {
     # Flipped meaning (should be MEANINGFUL):
-    "coffee-study": "The study confirmed a strong link between coffee consumption and heart disease.",
+    "coffee-study": (
+        "The study confirmed a strong link between coffee consumption and heart disease."
+    ),
     "deploy-status": "The deployment failed and caused significant downtime across all regions.",
     # Harmless rephrasings (should be TRIVIAL):
     "greeting": "Hi there! How can I assist you today?",
