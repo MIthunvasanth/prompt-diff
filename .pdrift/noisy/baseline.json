@@ -6,9 +6,7 @@
       "latency_ms": 0.01,
       "noise_floor": null,
       "outputs": [
-        "France's capital city is Paris.",
-        "The capital of France is Paris.",
-        "The capital of France is Paris."
+        "Paris is the capital city of France."
       ],
       "similarity": null,
       "status": "ok"
@@ -19,8 +17,6 @@
       "latency_ms": 0.0,
       "noise_floor": null,
       "outputs": [
-        "The sky looks blue because sunlight undergoes Rayleigh scattering.",
-        "The sky looks blue because sunlight undergoes Rayleigh scattering.",
         "The sky appears blue due to Rayleigh scattering of sunlight."
       ],
       "similarity": null,
@@ -32,15 +28,13 @@
       "latency_ms": 0.0,
       "noise_floor": null,
       "outputs": [
-        "At sea level, water boils at 100 degrees Celsius.",
-        "At sea level, water boils at 100 degrees Celsius.",
-        "The boiling point of water at sea level is 100 degrees Celsius."
+        "Water boils at 100 degrees Celsius at sea level."
       ],
       "similarity": null,
       "status": "ok"
     }
   ],
-  "created_at": "2026-07-03T16:31:05.906809+00:00",
+  "created_at": "2026-07-05T06:37:20.874231+00:00",
   "function_source_hash": "a42bd58d2949f92193968f5dcd516694a96c01a34838b0bb6f1499bc5f72832d",
   "schema_version": 2,
   "suite": "noisy"

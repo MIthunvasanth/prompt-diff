@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import io
 import json
+import sys
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable, Optional
@@ -23,7 +25,48 @@ app = typer.Typer(
     add_completion=False,
     help="Snapshot/regression testing for LLM prompts.",
 )
-console = Console()
+
+
+class _SafeStream(io.TextIOBase):
+    """Text stream that never raises UnicodeEncodeError.
+
+    Proxies the current ``sys.stdout`` by default (so test harnesses that swap
+    stdout still capture output), or a fixed stream when given one. If the
+    underlying stream can't encode a character (legacy cp1252 Windows console,
+    redirected pipes), it degrades to replacement characters instead of
+    crashing the report. See issue #1.
+    """
+
+    def __init__(self, stream=None):
+        self._fixed = stream
+
+    @property
+    def _stream(self):
+        return self._fixed if self._fixed is not None else sys.stdout
+
+    @property
+    def encoding(self) -> str:
+        return getattr(self._stream, "encoding", None) or "utf-8"
+
+    def write(self, text: str) -> int:
+        try:
+            return self._stream.write(text)
+        except UnicodeEncodeError:
+            enc = self.encoding
+            degraded = text.encode(enc, errors="replace").decode(enc, errors="replace")
+            return self._stream.write(degraded)
+
+    def flush(self) -> None:
+        flush = getattr(self._stream, "flush", None)
+        if flush is not None:
+            flush()
+
+    def isatty(self) -> bool:
+        isatty = getattr(self._stream, "isatty", None)
+        return bool(isatty()) if isatty is not None else False
+
+
+console = Console(file=_SafeStream())
 
 
 def _version_callback(value: bool) -> None:
@@ -319,7 +362,9 @@ def snapshot(
         raise typer.Exit(code=0)
 
     table = Table(title="pdrift snapshot")
-    table.add_column("suite")
+    # overflow="fold": long suite names wrap instead of ellipsizing, so
+    # `summarizer` and `summarizer_json` stay distinguishable (issue #3).
+    table.add_column("suite", overflow="fold")
     table.add_column("cases", justify="right")
     table.add_column("samples", justify="right")
     table.add_column("ok", justify="right")
@@ -372,7 +417,8 @@ def check(
         raise typer.Exit(code=0)
 
     summary = Table(title="pdrift check")
-    summary.add_column("suite")
+    # See issue #3: never ellipsize suite names.
+    summary.add_column("suite", overflow="fold")
     for col in (IDENTICAL, TRIVIAL, MEANINGFUL, NEW, MISSING, ERROR):
         summary.add_column(col, justify="right")
 
@@ -459,7 +505,7 @@ def accept(
         raise typer.Exit(code=0)
 
     table = Table(title="pdrift accept")
-    table.add_column("suite")
+    table.add_column("suite", overflow="fold")
     table.add_column("action")
 
     for name in names:
@@ -480,6 +526,17 @@ def accept(
 
 def main() -> None:
     """Console-script entry point."""
+    if sys.platform == "win32":
+        # Legacy Windows consoles default to cp1252/cp437 and raise on real
+        # LLM output (curly quotes, U+2011, emoji). Prefer UTF-8; anything
+        # still unencodable degrades via _SafeStream instead of raising.
+        for stream in (sys.stdout, sys.stderr):
+            reconfigure = getattr(stream, "reconfigure", None)
+            if reconfigure is not None:
+                try:
+                    reconfigure(encoding="utf-8", errors="replace")
+                except (ValueError, OSError):
+                    pass
     app()
 
 

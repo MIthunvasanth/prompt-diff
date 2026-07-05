@@ -1,5 +1,22 @@
 # Changelog
 
+## 0.1.1 - 2026-07-05
+
+Bug-fix release from real-Azure dogfooding. No new features.
+
+- Fixed: `pdrift check` crashed with `UnicodeEncodeError` on legacy Windows
+  consoles (cp1252) when LLM output contained curly quotes, U+2011, em-dashes
+  or emoji. stdout is now UTF-8 on Windows and unencodable characters degrade
+  to replacements instead of raising (#1)
+- Fixed: JSON lists of primitives now compare order-insensitively (as
+  multisets) — a reordered array is no longer reported as changed; lists
+  containing objects keep positional comparison (#6)
+- Fixed: a JSON case whose only sub-changes are trivial (rephrased long
+  strings above the similarity threshold, or now-ignored reorders) buckets as
+  TRIVIAL instead of MEANINGFUL — exit code 0 (#2)
+- Fixed: suite names are never ellipsized in report tables; similar names
+  like `summarizer` / `summarizer_json` stay distinguishable (#3)
+
 ## 0.1.0 - 2026-07-03
 
 First working release (replaces the 0.0.1 placeholder).

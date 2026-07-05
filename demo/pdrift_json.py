@@ -1,7 +1,9 @@
 """JSON demo target: deterministic structured output (no real LLM).
 
-Acceptance scenario (gate d): switch OUTPUTS to VARIANT — it removes one key
-(user.email) and changes one nested value (user.address.city).
+Acceptance scenarios - switch OUTPUTS to:
+- REORDERED: same values, topics array shuffled (must NOT flag, issue #6)
+- REPHRASED: only the long bio reworded (must bucket TRIVIAL, issue #2)
+- VARIANT:   email removed + city changed (structural, must flag MEANINGFUL)
 """
 
 import json
@@ -13,6 +15,11 @@ BIO = (
     "regarded as the first programmer."
 )
 
+BIO_REPHRASED = (
+    "Ada Lovelace authored the first published computer algorithm and is widely "
+    "considered the first programmer."
+)
+
 BASE = {
     "profile": {
         "user": {
@@ -21,7 +28,22 @@ BASE = {
             "address": {"city": "Berlin", "zip": "10115"},
         },
         "plan": "pro",
+        "topics": ["pricing", "onboarding", "support"],
         "bio": BIO,
+    },
+}
+
+REORDERED = {
+    "profile": {
+        **BASE["profile"],
+        "topics": ["support", "pricing", "onboarding"],  # same set, new order
+    },
+}
+
+REPHRASED = {
+    "profile": {
+        **BASE["profile"],
+        "bio": BIO_REPHRASED,  # only change: reworded long string
     },
 }
 
@@ -33,11 +55,12 @@ VARIANT = {
             "address": {"city": "Munich", "zip": "10115"},
         },
         "plan": "pro",
+        "topics": ["support", "pricing", "onboarding"],  # reorder must NOT add noise
         "bio": BIO,
     },
 }
 
-OUTPUTS = BASE  # switch to VARIANT for the acceptance scenario
+OUTPUTS = BASE  # switch per acceptance scenario
 
 
 @case(inputs="json.jsonl")

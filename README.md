@@ -171,6 +171,9 @@ That's the noise floor's job. Snapshot with `--samples 3` (or more): pdrift meas
 **What does a check cost?**
 Zero. No API keys anywhere in the tool. Identical outputs skip embedding entirely, and everything embedded once is cached in `.pdrift/<suite>/embeddings.npy`.
 
+**Why does my JSON suite flag changes at temperature > 0?**
+Honest answer: the JSON structural diff has no noise floor yet — text cases learn their variance from multi-sample baselines, JSON cases don't ([#4](https://github.com/MIthunvasanth/pdrift/issues/4), planned for 0.2.0). Workaround today: run JSON-producing prompts at temperature 0. `--samples` does not help JSON suites yet.
+
 **Embeddings are weak at negation — can a meaning flip sneak through?**
 Sometimes similarity models score negations higher than humans would. In practice flips we tested score 0.57–0.74 against the 0.90 default — comfortably flagged — but embedding-based comparison is a tradeoff, not magic. Multi-sample baselines tighten the bar further; tune `threshold` per suite for sensitive cases.
 

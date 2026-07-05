@@ -244,6 +244,27 @@ def test_json_long_string_value_uses_embedding():
     assert rows[0].verdict == "meaningful"
 
 
+def test_json_pure_reorder_is_identical():
+    base = _snap("s", [_case("1", [_j({"topics": ["a", "b", "c"]})])])
+    cur = _snap("s", [_case("1", [_j({"topics": ["c", "a", "b"]})])])
+    rows = _compare(base, cur, embed_fn=fake_embed)
+    assert rows[0].verdict == "identical"
+
+
+def test_json_reorder_plus_trivial_long_string_is_trivial():
+    # issue #2: only-trivial sub-changes must bucket as TRIVIAL, not MEANINGFUL
+    long_a = "The report covers quarterly revenue growth across all three regions in detail."
+    long_b = "Quarterly revenue growth in all three regions is covered in detail by the report."
+
+    def same_direction_embed(texts):
+        return np.array([[1.0, 0.0] for _ in texts])  # sim always 1.0
+
+    base = _snap("s", [_case("1", [_j({"topics": ["a", "b", "c"], "summary": long_a})])])
+    cur = _snap("s", [_case("1", [_j({"topics": ["c", "b", "a"], "summary": long_b})])])
+    rows = _compare(base, cur, threshold=0.9, embed_fn=same_direction_embed)
+    assert rows[0].verdict == "trivial"
+
+
 def test_json_key_removed_is_meaningful_even_with_trivial_strings():
     base = _snap("s", [_case("1", [_j({"a": "x" * 50, "b": 1})])])
     cur = _snap("s", [_case("1", [_j({"a": "y" * 50})])])
@@ -348,6 +369,74 @@ def test_cli_flag_overrides_toml(tmp_path, monkeypatch):
     r = runner.invoke(app, ["check", str(tmp_path), "--threshold", "0.75"])
     assert r.exit_code == 0, r.output
     assert "threshold 0.75 (source: flag)" in r.output
+
+
+NASTY = "non‑breaking ‘curly’ “quotes” — dash \U0001f600"
+
+
+def test_check_report_survives_cp1252(tmp_path, monkeypatch):
+    """issue #1: full report (summary + meaningful diff table) through a
+    strictly cp1252-encoded stream must degrade, never raise."""
+    import io
+
+    from rich.console import Console
+
+    from pdrift import cli as cli_mod
+
+    (tmp_path / "pdrift_x.py").write_text(
+        "from pdrift import case\n\n"
+        '@case(inputs="x.jsonl")\n'
+        "def x(input):\n"
+        f"    return {NASTY!r} + input\n",
+        encoding="utf-8",
+    )
+    (tmp_path / "x.jsonl").write_text('{"id": "1", "input": "a"}\n', encoding="utf-8")
+    monkeypatch.chdir(tmp_path)
+    assert runner.invoke(app, ["snapshot", str(tmp_path)]).exit_code == 0
+
+    # Change the output so the meaningful detail table (with the side-by-side
+    # unicode diff) renders too.
+    (tmp_path / "pdrift_x.py").write_text(
+        "from pdrift import case\n\n"
+        '@case(inputs="x.jsonl")\n'
+        "def x(input):\n"
+        f"    return input + {NASTY!r}\n",
+        encoding="utf-8",
+    )
+
+    buf = io.BytesIO()
+    strict = io.TextIOWrapper(buf, encoding="cp1252", errors="strict", newline="")
+    # Prove the stream really is strict: raw write of the payload raises.
+    with pytest.raises(UnicodeEncodeError):
+        strict.write(NASTY)
+
+    safe_console = Console(file=cli_mod._SafeStream(strict), width=100)
+    monkeypatch.setattr(cli_mod, "console", safe_console)
+    r = runner.invoke(app, ["check", str(tmp_path)], catch_exceptions=False)
+    assert r.exit_code == 1  # meaningful drift, but no crash
+    strict.flush()
+    out = buf.getvalue().decode("cp1252")
+    assert "meaningful" in out  # report actually rendered
+
+
+def test_suite_names_not_truncated(tmp_path, monkeypatch):
+    """issue #3: `summarizer` and `summarizer_json` distinguishable in tables."""
+    (tmp_path / "pdrift_two.py").write_text(
+        "from pdrift import case\n\n"
+        '@case(inputs="a.jsonl")\n'
+        "def summarizer(input):\n"
+        "    return input.upper()\n\n"
+        '@case(inputs="a.jsonl")\n'
+        "def summarizer_json(input):\n"
+        "    return input.lower()\n",
+        encoding="utf-8",
+    )
+    (tmp_path / "a.jsonl").write_text('{"id": "1", "input": "Xy"}\n', encoding="utf-8")
+    monkeypatch.chdir(tmp_path)
+    assert runner.invoke(app, ["snapshot", str(tmp_path)]).exit_code == 0
+    r = runner.invoke(app, ["check", str(tmp_path)])
+    assert r.exit_code == 0, r.output
+    assert "summarizer_json" in r.output
 
 
 def test_cli_check_v1_baseline_schema_error(tmp_path, monkeypatch):
